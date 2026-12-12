@@ -1,1 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Motor Monitor</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <style>
+    body { font-family: Arial, sans-serif; background: #f4f6f8; margin: 0; padding: 20px; color: #222; }
+    h1 { margin-top: 0; }
+    select { font-size: 16px; padding: 6px; }
+    #status { margin: 10px 0; color: #555; }
+    .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin: 16px 0; }
+    .card { background: white; border-radius: 8px; padding: 14px; box-shadow: 0 1px 3px rgba(0,0,0,.1); }
+    .label { font-size: 13px; color: #777; }
+    .value { font-size: 26px; font-weight: bold; margin-top: 4px; }
+    .running { color: #1a8f3a; }
+    .stopped { color: #d12c2c; }
+    .online { color: #1a8f3a; }
+    .offline { color: #d12c2c; }
+    .chart-box { background: white; border-radius: 8px; padding: 14px; box-shadow: 0 1px 3px rgba(0,0,0,.1); }
+  </style>
+</head>
+<body>
+  <h1>Motor Monitor</h1>
+  <label>Machine: <select id="machine"></select></label>
+  <span id="online" style="margin-left:12px;"></span>
+  <div id="status">Loading...</div>
+
+  <div class="cards">
+    <div class="card"><div class="label">Temperature</div><div class="value" id="temp">--</div></div>
+    <div class="card"><div class="label">Vibration (m/s²)</div><div class="value" id="vib">--</div></div>
+    <div class="card"><div class="label">Load (%)</div><div class="value" id="load">--</div></div>
+    <div class="card"><div class="label">Current (A)</div><div class="value" id="current">--</div></div>
+    <div class="card"><div class="label">Motor</div><div class="value" id="motor">--</div></div>
+    <div class="card"><div class="label">Alarm</div><div class="value" id="alarm">--</div></div>
+  </div>
+
+  <div class="chart-box">
+    <canvas id="chart"></canvas>
+  </div>
+
+<script>
+  const sel = document.getElementById('machine');
+  const statusEl = document.getElementById('status');
+  let chart = null;
+
+  async function getJSON(url) {
+    const r = await fetch(url);
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    return r.json();
+  }
+
+  async function loadMachines() {
+    const list = await getJSON('/api/machines');
+    const previous = sel.value;
+    sel.innerHTML = '';
+    list.forEach(m => {
+      const opt = document.createElement('option');
+      opt.value = m.machine_id;
+      opt.textContent = m.machine_id + (m.online ? '' : ' (offline)');
+      sel.appendChild(opt);
+    });
+    if (previous && list.some(m => m.machine_id === previous)) sel.value = previous;
+    return list;
+  }
+
+  function setText(id, text, cls) {
+    const el = document.getElementById(id);
+    el.textContent = text;
+    el.className = 'value' + (cls ? ' ' + cls : '');
+  }
+
+  function render(latest, hist) {
+    const f = (v, d = 2) => (v === null || v === undefined) ? '--' : Number(v).toFixed(d);
+    setText('temp', f(latest.temperature, 1) + ' °C');
+    setText('vib', f(latest.vibration, 2));
+    setText('load', f(latest.load_pct, 1));
+    setText('current', f(latest.current_a, 2));
+    setText('motor', latest.critical ? 'STOPPED' : 'RUNNING', latest.critical ? 'stopped' : 'running');
+    setText('alarm', latest.critical ? 'ON' : 'OFF', latest.critical ? 'stopped' : 'running');
+    document.getElementById('online').innerHTML = latest.online
+      ? '<span class="online">● Online</span>'
+      : '<span class="offline">● Offline (no data)</span>';
+
+    const labels = hist.map(r => new Date(r.received_at).toLocaleTimeString());
+    const data = {
+      labels,
+      datasets: [
+        { label: 'Temperature (°C)', data: hist.map(r => r.temperature), borderColor: '#e0533d', tension: 0.3 },
+        { label: 'Vibration (m/s²)', data: hist.map(r => r.vibration), borderColor: '#2a7ae2', tension: 0.3 },
+        { label: 'Load (%)', data: hist.map(r => r.load_pct), borderColor: '#999', tension: 0.3 },
+      ],
+    };
+    if (!chart) {
+      chart = new Chart(document.getElementById('chart'), {
+        type: 'line', data, options: { animation: false, responsive: true },
+      });
+    } else {
+      chart.data = data;
+      chart.update();
+    }
+  }
+
+  async function refresh() {
+    try {
+      const list = await loadMachines();
+      if (list.length === 0) {
+        statusEl.textContent = 'Waiting for data from the Wokwi sketch...';
+        return;
+      }
+      statusEl.textContent = '';
+      const id = encodeURIComponent(sel.value);
+      const latest = await getJSON(`/api/latest/${id}`);
+      const hist = await getJSON(`/api/history/${id}?limit=100`);
+      render(latest, hist);
+    } catch (e) {
+      statusEl.textContent = 'Cannot reach backend: ' + e.message;
+    }
+  }
+
+  sel.addEventListener('change', refresh);
+  refresh();
+  setInterval(refresh, 2000);
+</script>
+</body>
+</html>
 
